@@ -7,7 +7,7 @@ overlapping in-sample and out-of-sample windows, finds the best parameters in ea
 out-of-sample. The strategies available are SMA crossover, EMA crossover, MACD, RSI, Bollinger Bands, Stochastic
 Oscillator, Donchian breakout, and Rate of Change. Backtests are run with
 [vectorbt](https://github.com/polakowo/vectorbt). A hosted version is available at
-[backtest.fi](https://backtest.fi).
+[backtest.medeiros.it](https://backtest.medeiros.it).
 
 ## Getting Started
 
@@ -47,6 +47,7 @@ The main options are:
 - `data_type` - `'yfinance'` or `'postgres'`
 - `cache_type` - `'files'` or `'redis'`
 - `calendar_days` - how many days back from today the date range selected when the app loads starts
+- `backtest_timeout` - seconds before a backtest is stopped, 0 (the default) for no limit. Requires Linux or macOS
 - `port_number`, `run_locally`, and `debug_bool` - Dash server settings
 
 ## Optional Dependencies

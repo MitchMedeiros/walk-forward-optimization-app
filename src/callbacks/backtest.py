@@ -1,4 +1,5 @@
 from math import atan, pi
+import time
 
 from dash import Input, Output, State, dash_table, no_update
 import dash_mantine_components as dmc
@@ -10,6 +11,7 @@ import vectorbt as vbt
 import src.components.alerts as alerts
 import src.data.data as data
 from src.strategies import STRATEGIES
+from src.time_limit import TimeLimitExceeded, run_with_time_limit
 try:
     import my_config as config
 except ImportError:
@@ -49,6 +51,8 @@ def simulation_callback(app, cache):
     )
     def perform_backtest(n_clicks, session_id, selected_strategy, nwindows, insample, selected_timeframe,
                          selected_asset, dates, selected_direction, selected_range, selected_metric):
+        started = time.monotonic()
+
         # The date range picker reports an incomplete range after the first date is clicked.
         if not all(dates):
             return no_update, no_update, no_update, False, no_update
@@ -96,42 +100,54 @@ def simulation_callback(app, cache):
 
             return [indexed_parameters.get_level_values(level).to_numpy() for level in indexed_parameters.names[:2]]
 
-        # Testing all parameter combinations on the in-sample windows and getting optimal parameters.
-        # The deep.getattr function is used to provide the portfolio metric to optimize on in a variable way.
-        pf_insample = backtest_windows(in_price, parameter_values)
-        outsample_parameters = get_optimal_parameters(pf_insample.deep_getattr(selected_metric))
+        # May run in a child process, so it returns only picklable results.
+        def optimize():
+            # Testing all parameter combinations on the in-sample windows and getting optimal parameters.
+            # The deep.getattr function is used to provide the portfolio metric to optimize on in a variable way.
+            pf_insample = backtest_windows(in_price, parameter_values)
+            outsample_parameters = get_optimal_parameters(pf_insample.deep_getattr(selected_metric))
 
-        # Testing the extracted parameters on the out-of-sample windows.
-        pf_outsample = backtest_windows(out_price, outsample_parameters, per_column=True)
+            # Testing the extracted parameters on the out-of-sample windows.
+            pf_outsample = backtest_windows(out_price, outsample_parameters, per_column=True)
 
-        # Testing all parameter combinations on the out-of-sample windows for comparison purposes.
-        pf_outsample_optimized = backtest_windows(out_price, parameter_values)
-        optimal_parameters = get_optimal_parameters(pf_outsample_optimized.deep_getattr(selected_metric))
+            # Testing all parameter combinations on the out-of-sample windows for comparison purposes.
+            pf_outsample_optimized = backtest_windows(out_price, parameter_values)
+            optimal_parameters = get_optimal_parameters(pf_outsample_optimized.deep_getattr(selected_metric))
+
+            # Creating DataFrames using portfolio.stats() to show the backtest results and formatting them using Pandas methods.
+            # The stats DataFrames can also be created with the desired format directly by passing dictionaries to portfolio.stats().
+            window_number = pd.DataFrame(np.arange(1, nwindows + 1), columns=["Window"], dtype=np.int16)
+
+            outsample_parameters_df = pd.DataFrame(dict(zip(columns_list, outsample_parameters)))
+            outsample_metrics = ['total_return', 'sharpe_ratio', 'max_dd', 'benchmark_return', 'open_trade_pnl', 'total_trades',
+                                 'total_open_trades', 'win_rate', 'avg_winning_trade', 'avg_losing_trade', 'expectancy', 'max_gross_exposure']
+            outsample_df = pf_outsample.stats(metrics=outsample_metrics, agg_func=None).reset_index(drop=True)
+            outsample_df = pd.concat([window_number, outsample_parameters_df, outsample_df], axis=1).round(2)
+            outsample_df = outsample_df.rename(columns={"Total Return [%]": "Return", "Total Open Trades": "Open Trades",
+                                                        "Max Gross Exposure [%]": "Exposure", "Max Drawdown [%]": "Max Drawdown",
+                                                        "Win Rate [%]": "Win Rate", "Avg Winning Trade [%]": "Avg Winning Trade",
+                                                        "Avg Losing Trade [%]": "Avg Losing Trade", "Benchmark Return [%]": "Benchmark Return"})
+
+            optimal_parameters_df = pd.DataFrame(dict(zip(columns_list, optimal_parameters)))
+            optimal_returns = (pf_outsample_optimized.total_return() * 100).groupby("split_idx").max().rename("Return")
+            optimal_sharpe_ratio = (pf_outsample_optimized.sharpe_ratio()).groupby("split_idx").max().rename("Sharpe Ratio")
+            optimal_maxdrawdowns = (pf_outsample_optimized.max_drawdown() * -100).groupby("split_idx").min().rename("Max Drawdown")
+            average_returns = (pf_outsample_optimized.total_return() * 100).groupby("split_idx").mean().rename("Average Returns")
+            optimal_df = pd.concat([window_number, optimal_parameters_df, optimal_returns, optimal_sharpe_ratio, optimal_maxdrawdowns, average_returns], axis=1).round(2)
+
+            averages = (pf_outsample.total_return().mean(), pf_outsample.sharpe_ratio().mean(),
+                        pf_outsample.max_drawdown().mean())
+            return pf_outsample.dumps(), outsample_df, optimal_df, averages
+
+        time_limit = config.backtest_timeout - (time.monotonic() - started) if config.backtest_timeout > 0 else None
+        try:
+            pickled_portfolio, outsample_df, optimal_df, averages = run_with_time_limit(optimize, time_limit)
+        except TimeLimitExceeded:
+            return alerts.timeout_alert(), None, None, False, None
+        average_return, average_sharpe_ratio, average_max_drawdown = averages
 
         # Caching the calculated portfolios for use in backtest_plotting_callback, using the uuid4 as the label.
-        pickled_portfolio = pf_outsample.dumps()
         cache.set(session_id, pickled_portfolio, timeout=7200)
-
-        # Creating DataFrames using portfolio.stats() to show the backtest results and formatting them using Pandas methods.
-        # The stats DataFrames can also be created with the desired format directly by passing dictionaries to portfolio.stats().
-        window_number = pd.DataFrame(np.arange(1, nwindows + 1), columns=["Window"], dtype=np.int16)
-
-        outsample_parameters_df = pd.DataFrame(dict(zip(columns_list, outsample_parameters)))
-        outsample_metrics = ['total_return', 'sharpe_ratio', 'max_dd', 'benchmark_return', 'open_trade_pnl', 'total_trades',
-                             'total_open_trades', 'win_rate', 'avg_winning_trade', 'avg_losing_trade', 'expectancy', 'max_gross_exposure']
-        outsample_df = pf_outsample.stats(metrics=outsample_metrics, agg_func=None).reset_index(drop=True)
-        outsample_df = pd.concat([window_number, outsample_parameters_df, outsample_df], axis=1).round(2)
-        outsample_df = outsample_df.rename(columns={"Total Return [%]": "Return", "Total Open Trades": "Open Trades",
-                                                    "Max Gross Exposure [%]": "Exposure", "Max Drawdown [%]": "Max Drawdown",
-                                                    "Win Rate [%]": "Win Rate", "Avg Winning Trade [%]": "Avg Winning Trade",
-                                                    "Avg Losing Trade [%]": "Avg Losing Trade", "Benchmark Return [%]": "Benchmark Return"})
-
-        optimal_parameters_df = pd.DataFrame(dict(zip(columns_list, optimal_parameters)))
-        optimal_returns = (pf_outsample_optimized.total_return() * 100).groupby("split_idx").max().rename("Return")
-        optimal_sharpe_ratio = (pf_outsample_optimized.sharpe_ratio()).groupby("split_idx").max().rename("Sharpe Ratio")
-        optimal_maxdrawdowns = (pf_outsample_optimized.max_drawdown() * -100).groupby("split_idx").min().rename("Max Drawdown")
-        average_returns = (pf_outsample_optimized.total_return() * 100).groupby("split_idx").mean().rename("Average Returns")
-        optimal_df = pd.concat([window_number, optimal_parameters_df, optimal_returns, optimal_sharpe_ratio, optimal_maxdrawdowns, average_returns], axis=1).round(2)
 
         # Defining dash components for displaying the formatted data.
         annualization_factor = 252 / len(np.unique(out_dates[0].date))
@@ -145,25 +161,25 @@ def simulation_callback(app, cache):
                         dmc.TableTr(
                             [
                                 dmc.TableTd("Annualized Return", style=header_styling),
-                                dmc.TableTd(f"{round(pf_outsample.total_return().mean() * 100 * annualization_factor, 2)}%", style=cell_styling)
+                                dmc.TableTd(f"{round(average_return * 100 * annualization_factor, 2)}%", style=cell_styling)
                             ]
                         ),
                         dmc.TableTr(
                             [
                                 dmc.TableTd("Average Return per Window", style=header_styling),
-                                dmc.TableTd(f"{round(pf_outsample.total_return().mean() * 100, 2)}%", style=cell_styling)
+                                dmc.TableTd(f"{round(average_return * 100, 2)}%", style=cell_styling)
                             ]
                         ),
                         dmc.TableTr(
                             [
                                 dmc.TableTd("Average Sharpe Ratio", style=header_styling),
-                                dmc.TableTd(f"{round(pf_outsample.sharpe_ratio().mean(), 2)}", style=cell_styling)
+                                dmc.TableTd(f"{round(average_sharpe_ratio, 2)}", style=cell_styling)
                             ]
                         ),
                         dmc.TableTr(
                             [
                                 dmc.TableTd("Average Max Drawdown", style=header_styling),
-                                dmc.TableTd(f"{round(pf_outsample.max_drawdown().mean() * 100, 2)}%", style=cell_styling)
+                                dmc.TableTd(f"{round(average_max_drawdown * 100, 2)}%", style=cell_styling)
                             ]
                         ),
                     ]

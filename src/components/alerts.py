@@ -29,6 +29,16 @@ def empty_data_alert():
         withCloseButton=True
     )
 
+# The alert displayed when a backtest exceeds config.backtest_timeout.
+def timeout_alert():
+    return dmc.Alert(
+        f"The backtest took longer than {config.backtest_timeout:g} seconds and was stopped. "
+        "Try fewer windows, a shorter date range, a larger timeframe, or a narrower parameter range.",
+        title="Backtest Timed Out",
+        color='red',
+        withCloseButton=True
+    )
+
 # The alert displayed when the cached backtest results for the session are no longer available.
 def expired_results_alert():
     return dmc.Alert(

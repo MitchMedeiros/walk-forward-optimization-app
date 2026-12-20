@@ -51,6 +51,9 @@ aggregation_method = 'pandas'
 # Found in src/components/data_inputs.py
 calendar_days = int(os.environ.get('CALENDAR_DAYS', 58))
 
+# BACKTEST_TIMEOUT. Seconds before a backtest is stopped, 0 for no limit. Requires Linux or macOS when set.
+backtest_timeout = float(os.environ.get('BACKTEST_TIMEOUT', 0))
+
 
 ################ Data Caching (main.py) ################
 
