@@ -1,3 +1,4 @@
+import gc
 from math import atan, pi
 import time
 
@@ -5,7 +6,6 @@ from dash import Input, Output, State, dash_table, no_update
 import dash_mantine_components as dmc
 import numpy as np
 import pandas as pd
-import polars as pl
 import vectorbt as vbt
 
 import src.components.alerts as alerts
@@ -16,6 +16,9 @@ try:
     import my_config as config
 except ImportError:
     import config
+
+# vectorbt caches the results of portfolio methods globally, which keeps every portfolio's arrays alive after use.
+vbt.settings.caching['enabled'] = False
 
 # Adjusts window length based on the number of windows, providing a 75% overlap. Also used in plotting.py.
 def overlap_factor(nwindows):
@@ -64,7 +67,7 @@ def simulation_callback(app, cache):
             return alerts.empty_data_alert(), None, None, False, None
 
         if config.data_type == 'postgres':
-            close = df.select(pl.col(['date', 'close'])).to_pandas()
+            close = df.select(['date', 'close']).to_pandas()
             close = close.set_index('date')
         elif config.data_type == 'yfinance':
             close = df['close'].astype('double')
@@ -89,6 +92,8 @@ def simulation_callback(app, cache):
 
         def backtest_windows(price, parameters, per_column=False):
             entries, exits = strategy.signals(price, parameters, per_column)
+            # vectorbt objects form reference cycles, so their large arrays are only freed by a collection.
+            gc.collect()
             return vbt.Portfolio.from_signals(price, entries, exits, **pf_kwargs)
 
         # A function to group by window index so we can properly access the various metrics for each window.
@@ -100,21 +105,31 @@ def simulation_callback(app, cache):
 
             return [indexed_parameters.get_level_values(level).to_numpy() for level in indexed_parameters.names[:2]]
 
+        # Tests every parameter combination one window at a time and keeps only the named portfolio metrics, which
+        # needs a fraction of the memory of testing all windows at once.
+        def all_parameter_metrics(price, metric_names):
+            metrics = {name: [] for name in metric_names}
+            for window in price.columns:
+                portfolio = backtest_windows(price[[window]], parameter_values)
+                for name in metric_names:
+                    metrics[name].append(portfolio.deep_getattr(name))
+                del portfolio
+                gc.collect()
+            return {name: pd.concat(series) for name, series in metrics.items()}
+
         # May run in a child process, so it returns only picklable results.
         def optimize():
             # Testing all parameter combinations on the in-sample windows and getting optimal parameters.
             # The deep.getattr function is used to provide the portfolio metric to optimize on in a variable way.
-            pf_insample = backtest_windows(in_price, parameter_values)
-            outsample_parameters = get_optimal_parameters(pf_insample.deep_getattr(selected_metric))
-            # Freed before the out-of-sample run to lower peak memory.
-            del pf_insample
+            insample_metric = all_parameter_metrics(in_price, [selected_metric])[selected_metric]
+            outsample_parameters = get_optimal_parameters(insample_metric)
 
             # Testing the extracted parameters on the out-of-sample windows.
             pf_outsample = backtest_windows(out_price, outsample_parameters, per_column=True)
 
             # Testing all parameter combinations on the out-of-sample windows for comparison purposes.
-            pf_outsample_optimized = backtest_windows(out_price, parameter_values)
-            optimal_parameters = get_optimal_parameters(pf_outsample_optimized.deep_getattr(selected_metric))
+            optimized = all_parameter_metrics(out_price, ['total_return', 'sharpe_ratio', 'max_drawdown'])
+            optimal_parameters = get_optimal_parameters(optimized[selected_metric])
 
             # Creating DataFrames using portfolio.stats() to show the backtest results and formatting them using Pandas methods.
             # The stats DataFrames can also be created with the desired format directly by passing dictionaries to portfolio.stats().
@@ -131,10 +146,10 @@ def simulation_callback(app, cache):
                                                         "Avg Losing Trade [%]": "Avg Losing Trade", "Benchmark Return [%]": "Benchmark Return"})
 
             optimal_parameters_df = pd.DataFrame(dict(zip(columns_list, optimal_parameters)))
-            optimal_returns = (pf_outsample_optimized.total_return() * 100).groupby("split_idx").max().rename("Return")
-            optimal_sharpe_ratio = (pf_outsample_optimized.sharpe_ratio()).groupby("split_idx").max().rename("Sharpe Ratio")
-            optimal_maxdrawdowns = (pf_outsample_optimized.max_drawdown() * -100).groupby("split_idx").min().rename("Max Drawdown")
-            average_returns = (pf_outsample_optimized.total_return() * 100).groupby("split_idx").mean().rename("Average Returns")
+            optimal_returns = (optimized['total_return'] * 100).groupby("split_idx").max().rename("Return")
+            optimal_sharpe_ratio = (optimized['sharpe_ratio']).groupby("split_idx").max().rename("Sharpe Ratio")
+            optimal_maxdrawdowns = (optimized['max_drawdown'] * -100).groupby("split_idx").min().rename("Max Drawdown")
+            average_returns = (optimized['total_return'] * 100).groupby("split_idx").mean().rename("Average Returns")
             optimal_df = pd.concat([window_number, optimal_parameters_df, optimal_returns, optimal_sharpe_ratio, optimal_maxdrawdowns, average_returns], axis=1).round(2)
 
             averages = (pf_outsample.total_return().mean(), pf_outsample.sharpe_ratio().mean(),

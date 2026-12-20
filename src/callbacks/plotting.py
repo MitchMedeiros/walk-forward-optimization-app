@@ -1,6 +1,5 @@
 from dash import dcc, Input, Output, State
 from dash.exceptions import PreventUpdate
-import polars as pl
 import plotly.graph_objects as go
 import vectorbt as vbt  # Registers the .vbt accessor on pandas objects
 
@@ -90,7 +89,9 @@ def window_plot_callback(app, cache):
             return alerts.empty_data_alert()
 
         if config.data_type == 'postgres':
-            df = df.select(pl.col(['date', 'close']))
+            import polars as pl
+
+            df = df.select(['date', 'close'])
 
             # Aggregate larger datasets with low timeframes to speed up the window plotting.
             if selected_timeframe in ('5m', '15m') and len(df) > 150:

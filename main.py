@@ -1,3 +1,5 @@
+import gc
+
 from dash import Dash
 from dash_bootstrap_components.themes import DARKLY
 from flask_caching import Cache
@@ -59,6 +61,9 @@ plotting.window_plot_callback(app, cache)
 backtest.simulation_callback(app, cache)
 stats_plotting.backtest_plotting_callback(app, cache)
 children.notification_callback(app)
+
+# The backtests collect garbage often to free memory, so exclude everything loaded at startup to keep that fast.
+gc.freeze()
 
 # Deploys the app locally if run_locally is True.
 if __name__ == '__main__' and config.run_locally:

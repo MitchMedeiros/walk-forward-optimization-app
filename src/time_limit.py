@@ -1,3 +1,4 @@
+import gc
 import multiprocessing
 import traceback
 from collections.abc import Callable
@@ -53,6 +54,8 @@ def run_with_time_limit[T](func: Callable[[], T], seconds: float | None) -> T:
 
 
 def _send_result(func: Callable[[], object], sender: Connection) -> None:
+    # Collections then skip the objects inherited from the parent, so they stay fast and don't copy its memory pages.
+    gc.freeze()
     try:
         result = (True, func())
     except Exception:
