@@ -8,6 +8,10 @@ class TimeLimitExceeded(Exception):
     pass
 
 
+class ProcessKilled(Exception):
+    """The child process died without a result, usually killed for running out of memory."""
+
+
 def run_with_time_limit[T](func: Callable[[], T], seconds: float | None) -> T:
     """Runs func in a forked child process that is killed after the given seconds.
 
@@ -20,7 +24,8 @@ def run_with_time_limit[T](func: Callable[[], T], seconds: float | None) -> T:
 
     Raises:
         TimeLimitExceeded: func did not finish in time.
-        RuntimeError: func raised an exception or the child process died.
+        ProcessKilled: the child process died without a result.
+        RuntimeError: func raised an exception.
     """
     if seconds is None:
         return func()
@@ -36,7 +41,7 @@ def run_with_time_limit[T](func: Callable[[], T], seconds: float | None) -> T:
             succeeded, value = receiver.recv()
         except EOFError:
             process.join()
-            raise RuntimeError(f"The child process exited with code {process.exitcode} without a result") from None
+            raise ProcessKilled(f"The child process exited with code {process.exitcode} without a result") from None
     finally:
         process.kill()
         process.join()

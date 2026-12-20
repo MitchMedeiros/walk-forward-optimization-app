@@ -29,12 +29,22 @@ def empty_data_alert():
         withCloseButton=True
     )
 
+SMALLER_BACKTEST_HINT = "Try fewer windows, a shorter date range, a larger timeframe, or a narrower parameter range."
+
 # The alert displayed when a backtest exceeds config.backtest_timeout.
 def timeout_alert():
     return dmc.Alert(
-        f"The backtest took longer than {config.backtest_timeout:g} seconds and was stopped. "
-        "Try fewer windows, a shorter date range, a larger timeframe, or a narrower parameter range.",
+        f"The backtest took longer than {config.backtest_timeout:g} seconds and was stopped. {SMALLER_BACKTEST_HINT}",
         title="Backtest Timed Out",
+        color='red',
+        withCloseButton=True
+    )
+
+# The alert displayed when a backtest process is killed, usually for running out of memory.
+def out_of_memory_alert():
+    return dmc.Alert(
+        f"The backtest needed more memory than is available and was stopped. {SMALLER_BACKTEST_HINT}",
+        title="Backtest Too Large",
         color='red',
         withCloseButton=True
     )

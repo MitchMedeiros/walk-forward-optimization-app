@@ -11,7 +11,7 @@ import vectorbt as vbt
 import src.components.alerts as alerts
 import src.data.data as data
 from src.strategies import STRATEGIES
-from src.time_limit import TimeLimitExceeded, run_with_time_limit
+from src.time_limit import ProcessKilled, TimeLimitExceeded, run_with_time_limit
 try:
     import my_config as config
 except ImportError:
@@ -106,6 +106,8 @@ def simulation_callback(app, cache):
             # The deep.getattr function is used to provide the portfolio metric to optimize on in a variable way.
             pf_insample = backtest_windows(in_price, parameter_values)
             outsample_parameters = get_optimal_parameters(pf_insample.deep_getattr(selected_metric))
+            # Freed before the out-of-sample run to lower peak memory.
+            del pf_insample
 
             # Testing the extracted parameters on the out-of-sample windows.
             pf_outsample = backtest_windows(out_price, outsample_parameters, per_column=True)
@@ -144,6 +146,8 @@ def simulation_callback(app, cache):
             pickled_portfolio, outsample_df, optimal_df, averages = run_with_time_limit(optimize, time_limit)
         except TimeLimitExceeded:
             return alerts.timeout_alert(), None, None, False, None
+        except ProcessKilled:
+            return alerts.out_of_memory_alert(), None, None, False, None
         average_return, average_sharpe_ratio, average_max_drawdown = averages
 
         # Caching the calculated portfolios for use in backtest_plotting_callback, using the uuid4 as the label.
